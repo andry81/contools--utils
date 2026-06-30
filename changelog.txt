@@ -1,3 +1,6 @@
+2026.06.30:
+* changed: bin/wshbazaar/wshdynacall/*register.bat: sync with `userbin` and `contools` projects
+
 2026.06.08:
 * changed: *.bat: code improvement and reduction
 

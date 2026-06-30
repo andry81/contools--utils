@@ -1,4 +1,63 @@
-@echo off
+@echo off & goto DOC_END
+
+rem   Based on:
+rem     `Uniform variant of a command line as a single argument for the mshta.exe executable and other cases` :
+rem     https://github.com/andry81/contools/discussions/11
+
+rem CAUTION:
+rem   The environment variables is NOT used by the shell code to workaround
+rem   the `mshta.exe` command line length limitation (see the link).
+
+rem CAUTION:
+rem   The `mshta.exe` does expand all the %-escape placeholders (`%NN`).
+rem   The script does not use `%` character in the shell code. In case of a
+rem   change in the future you must prevent the expansion by replacing all the
+rem   `%` by `%25` to avoid the command line breakage.
+rem   All the `"` does process for the same reason.
+
+rem NOTE:
+rem   The `ExecuteGlobal` is used as a workaround, because the `mshta.exe`
+rem   first argument must not be used with the surrounded quotes.
+
+rem CAUTION:
+rem   The `ShellExecute` does not wait a child process close.
+
+rem CAUTION:
+rem   The `cmd.exe` does expand the %-variables in the context of an elevated
+rem   process. You must properly escape these to avoid the expansion before the
+rem   elevation!
+
+rem CAUTION:
+rem   `\""`, `\""""`, etc expressions only has meaning inside a `.bat` script.
+rem   Any attempt to use it outside of a script (including a terminal command
+rem   line) will lead into incorrect expansion because a terminal command
+rem   line or an `.exe` command line has their own different expansion rules
+rem   including command line of the `cmd.exe` executable.
+
+rem CAUTION:
+rem   Avoid a back slash before the double quote in an executable (`.exe`)
+rem   command line, otherwise a command line parse will be broken:
+rem     >
+rem     some.exe "... ... \"
+rem                        ^ - escaped
+rem     >
+rem     some.exe "... ... \""
+rem                        ^ - escaped
+rem   To workaround:
+rem     >
+rem     some.exe "... ... \\"
+rem                        ^ - escaped
+rem     >
+rem     some.exe "... ... \\""
+rem                        ^ - escaped
+rem
+rem   A trailing double quote will be escaped in some command line parse code
+rem   runtimes. But not everywhere, for example, `cmd.exe` has different rules:
+rem
+rem     >
+rem     cmd.exe /c @echo "... ... \"
+rem                               ^ - prints as is
+:DOC_END
 
 setlocal DISABLEDELAYEDEXPANSION
 
@@ -34,15 +93,14 @@ if %WINDOWS_MAJOR_VER% GEQ 6 (
 exit /b 255
 
 :ELEVATE
-rem Based on:
-rem   `Uniform variant of a command line as a single argument for the `mshta.exe` executable and other cases` :
-rem   https://github.com/andry81/contools/discussions/11
-
-rem Windows Batch compatible command line with escapes (`\""` is a single nested `"`, `\""""` is a double nested `"` and so on).
+rem Windows Batch compatible command line with escapes
 set ?.=set "IMPL_MODE=1" ^& "%~f0" %* ^& pause
 
 (
   setlocal ENABLEDELAYEDEXPANSION
+
+  rem escape %-escapes
+  set "?.=!?.:%%=%%25!"
 
   rem translate Windows Batch compatible escapes into escape placeholders
   set "?.=!?.:$=$0!"
@@ -51,7 +109,7 @@ set ?.=set "IMPL_MODE=1" ^& "%~f0" %* ^& pause
   set "?.=!?.:\""=$2!"
   set "?.=!?.:"^=$1!"
 
-  rem translate escape placeholders into `mshta.exe` (vbs) escapes (`""` is a single nested `"`, `""""` is a double nested `"` and so on)
+  rem translate escape placeholders into `mshta.exe` (vbs) escapes
   set "?.=!?.:$4=""""""""""""""""""""""""""""""""!"
   set "?.=!?.:$3=""""""""""""""""!"
   set "?.=!?.:$2=""""""""!"
@@ -61,36 +119,20 @@ set ?.=set "IMPL_MODE=1" ^& "%~f0" %* ^& pause
 
 if "%PROCESSOR_ARCHITECTURE%" == "x86" goto X86
 
-if not exist "%SystemRoot%\Syswow64\*" (
-  echo;%?~%: error: not x86 system without Syswow64 system directory.
+if not exist "%SystemRoot%\SysWOW64\*" (
+  echo;%?~%: error: not x86 system without SysWOW64 system directory.
   exit /b 255
 ) >&2
 
-rem CAUTION: ShellExecute does not wait a child process close!
-rem NOTE: `ExecuteGlobal` is used as a workaround, because the `mshta.exe` first argument must not be used with the surrounded quotes
-start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:ExecuteGlobal("Close(CreateObject(""Shell.Application"").ShellExecute(""%SystemRoot%\Syswow64\cmd.exe"", ""/c @%?.%"", """", ""runas"", True))")
+start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:ExecuteGlobal("Close(CreateObject(""Shell.Application"").ShellExecute(""%SystemRoot%\SysWOW64\cmd.exe"", ""/c @%?.%"", """", ""runas"", 1))")
 exit /b
 
 :X86
-rem CAUTION: ShellExecute does not wait a child process close!
-rem NOTE: `ExecuteGlobal` is used as a workaround, because the `mshta.exe` first argument must not be used with the surrounded quotes
-start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:ExecuteGlobal("Close(CreateObject(""Shell.Application"").ShellExecute(""%COMSPEC%"", ""/c @%?.%"", """", ""runas"", True))")
+start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:ExecuteGlobal("Close(CreateObject(""Shell.Application"").ShellExecute(""%COMSPEC%"", ""/c @%?.%"", """", ""runas"", 1))")
 exit /b
 
 :ELEVATED
 set ELEVATED=1
-set IMPL_MODE=1
-
-if "%PROCESSOR_ARCHITECTURE%" == "x86" goto IMPL
-
-if not exist "%SystemRoot%\Syswow64\*" (
-  echo;%?~%: error: not x86 system without Syswow64 system directory.
-  exit /b 255
-) >&2
-
-rem CAUTION: ShellExecute does not wait a child process close!
-"%SystemRoot%\Syswow64\cmd.exe" /c @"%~f0" %*
-exit /b
 
 :IMPL
 if %ELEVATED% EQU 0 call :IS_ADMIN_ELEVATED || (
@@ -98,5 +140,18 @@ if %ELEVATED% EQU 0 call :IS_ADMIN_ELEVATED || (
   exit /b 255
 ) >&2
 
+rem NOTE: recheck, just in case
+if "%PROCESSOR_ARCHITECTURE%" == "x86" goto X86
+
+if not exist "%SystemRoot%\SysWOW64\*" (
+  echo;%?~%: error: not x86 system without SysWOW64 system directory.
+  exit /b 255
+) >&2
+
+rem CAUTION: ShellExecute does not wait a child process close!
+"%SystemRoot%\SysWOW64\cmd.exe" /c @"%~f0" %*
+exit /b
+
+:X86
 echo;^>"%SystemRoot%\System32\regsvr32.exe" "%~dp0wshdynacall32.dll"
 "%SystemRoot%\System32\regsvr32.exe" "%~dp0wshdynacall32.dll"
