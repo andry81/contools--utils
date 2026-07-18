@@ -1,12 +1,35 @@
 @echo off & goto DOC_END
 
-rem   Based on:
+rem NOTE:
+rem   The elevation shell code is based on:
 rem     `Uniform variant of a command line as a single argument for the mshta.exe executable and other cases` :
 rem     https://github.com/andry81/contools/discussions/11
 
+rem NOTE:
+rem   A command line or a variable (ex: `__SCRIPT__`) can contain an even
+rem   number of double quotes prefixed by the `\` character.
+rem
+rem   It can be replaced by N/2 number of quotes without the prefix or
+rem   a quote with N/2-nested escape sequence:
+rem
+rem     \""     -> "    or \"
+rem     \""""   -> ""   or \\\"
+rem     \"""""" -> """  or \\\\\\\"
+rem     etc
+rem
+rem   The meaning is to always use an even number of quotes to insert an
+rem   arbitrary number of quotes with or without an escape sequence.
+rem
+rem   For example, in the `set` command, because
+rem   the `set` command argument is started by a double quote:
+rem
+rem     >
+rem     set "A=X \"" | & < > \"""
+rem     set "B=Y \"" | & < > \"" | & < > \"""" | & < > \"""""
+
 rem CAUTION:
-rem   The environment variables is NOT used by the shell code to workaround
-rem   the `mshta.exe` command line length limitation (see the link).
+rem   The environment variables does use by the shell code to workaround the
+rem   `mshta.exe` command line length limitation (see the link).
 
 rem CAUTION:
 rem   The `mshta.exe` does expand all the %-escape placeholders (`%NN`).
@@ -57,6 +80,19 @@ rem
 rem     >
 rem     cmd.exe /c @echo "... ... \"
 rem                               ^ - prints as is
+
+rem NOTE:
+rem   The `::"::"::` is an unexisted statement in the VBS
+rem   (error: `VBScript compilation error: Expected statement`) in case of
+rem   strip from a string with a valid VBS shell code. So it can be used as a
+rem   VBS shell code lines delimiter in another shell code or Windows Batch
+rem   script.
+
+rem CAUTION:
+rem   If you pass a parameter or set of parameters starting the first argument,
+rem   then these may be skipped, due to the internal `cmd.exe` command line
+rem   parse logic. The command line does not ignored if started using the slash
+rem   character with the known option - `/k`, `/c` and etc.
 :DOC_END
 
 setlocal DISABLEDELAYEDEXPANSION
@@ -94,42 +130,61 @@ exit /b 255
 
 :ELEVATE
 rem Windows Batch compatible command line with escapes
-set ?.=set "IMPL_MODE=1" ^& "%~f0" %* ^& pause
+set "?@=/c @set \""IMPL_MODE=1\"" & \""%~f0\"" %* & pause"
+
+rem shell code
+set "__SCRIPT__=ExecuteGlobal(\""Set objProc = CreateObject(\""""WScript.Shell\"""").Environment(\""""Process\"""") : ::"^
+::"::CreateObject(\""""Shell.Application\"""").ShellExecute objProc(\""""?0\""""), objProc(\""""?@\""""), \""""\"""", \""""runas\"""", 1 : Close()\"")"
+
+set "__SCRIPT__=%__SCRIPT__:::"::"::=%"
+
+rem command
+set "?0="
 
 (
   setlocal ENABLEDELAYEDEXPANSION
 
-  rem escape %-escapes
-  set "?.=!?.:%%=%%25!"
+  if not "!PROCESSOR_ARCHITECTURE!" == "x86" (
+    if not exist "!SystemRoot!\SysWOW64\*" (
+      echo;!?~!: error: not x86 system or without SysWOW64 system directory.
+      exit /b 255
+    ) >&2
+
+    if defined SystemRoot set "?0=!SystemRoot!\SysWOW64\cmd.exe"
+  ) else if defined COMSPEC set "?0=!COMSPEC!"
 
   rem translate Windows Batch compatible escapes into escape placeholders
-  set "?.=!?.:$=$0!"
-  set "?.=!?.:\""""""""=$4!"
-  set "?.=!?.:\""""=$3!"
-  set "?.=!?.:\""=$2!"
-  set "?.=!?.:"^=$1!"
+  set "__SCRIPT__=!__SCRIPT__:$=$0!"
+  set "__SCRIPT__=!__SCRIPT__:\""""""=$3!"
+  set "__SCRIPT__=!__SCRIPT__:\""""=$2!"
+  set "__SCRIPT__=!__SCRIPT__:\""=$1!"
+  set "__SCRIPT__=!__SCRIPT__:"^=$1!"
+
+  set "?@=!?@:$=$0!"
+  set "?@=!?@:\""""""=$3!"
+  set "?@=!?@:\""""=$2!"
+  set "?@=!?@:\""=$1!"
+  set "?@=!?@:"^=$1!"
 
   rem translate escape placeholders into `mshta.exe` (vbs) escapes
-  set "?.=!?.:$4=""""""""""""""""""""""""""""""""!"
-  set "?.=!?.:$3=""""""""""""""""!"
-  set "?.=!?.:$2=""""""""!"
-  set "?.=!?.:$1=""""!"
-  for /F "tokens=* delims="eol^= %%i in ("!?.:$0=$!") do endlocal & set "?.=%%i"
+  set "__SCRIPT__=!__SCRIPT__:$3=""""!"
+  set "__SCRIPT__=!__SCRIPT__:$2=""!"
+  set "__SCRIPT__=!__SCRIPT__:$1="!"
+  set "__SCRIPT__=!__SCRIPT__:$0=$!"
+
+  set "?@=!?@:$3=""""!"
+  set "?@=!?@:$2=""!"
+  set "?@=!?@:$1="!"
+  set "?@=!?@:$0=$!"
+
+  rem with locals drop
+  for /F "tokens=* delims="eol^= %%i in ("!__SCRIPT__!") do break ^
+  & for /F "usebackq tokens=* delims="eol^= %%j in ('"!?0!"') do break ^
+  & for /F "usebackq tokens=* delims="eol^= %%k in ('"!?@!"') do endlocal & endlocal ^
+  & set "?0=%%~j" & set "?@=%%~k" ^
+  & start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:%%i
+  exit /b
 )
-
-if "%PROCESSOR_ARCHITECTURE%" == "x86" goto X86
-
-if not exist "%SystemRoot%\SysWOW64\*" (
-  echo;%?~%: error: not x86 system without SysWOW64 system directory.
-  exit /b 255
-) >&2
-
-start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:ExecuteGlobal("Close(CreateObject(""Shell.Application"").ShellExecute(""%SystemRoot%\SysWOW64\cmd.exe"", ""/c @%?.%"", """", ""runas"", 1))")
-exit /b
-
-:X86
-start "" /B /WAIT "%SystemRoot%\System32\mshta.exe" vbscript:ExecuteGlobal("Close(CreateObject(""Shell.Application"").ShellExecute(""%COMSPEC%"", ""/c @%?.%"", """", ""runas"", 1))")
-exit /b
 
 :ELEVATED
 set ELEVATED=1
